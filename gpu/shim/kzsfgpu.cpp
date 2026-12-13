@@ -237,6 +237,9 @@ extern "C" int kzsfgpu_init(const KzsfGpuConfig* config) {
             SDL_Delay(2);
         }
         LOG_INFO(Frontend, "Window closed by user");
+        if (auto* mem = Core::Memory::Instance(); mem && mem->GetRasterizer()) {
+            mem->GetRasterizer()->GetPipelineCache().SaveVkPipelineCache(false);
+        }
         runtime_report();
         std::fflush(stdout);
         std::_Exit(0);

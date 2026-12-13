@@ -1096,6 +1096,7 @@ void PipelineCache::WarmUp(const std::function<void(u32,u32,const char*)>& progr
                 warmup_threads,static_cast<unsigned long long>(PeakProcessMemory()),
                 static_cast<unsigned long long>(stats.index_bytes),static_cast<unsigned long long>(accepted_set));
     std::fflush(stdout);ReportPipelineBinaryCache();
+    SaveVkPipelineCache(false);
 }
 
 void PipelineCache::StartOnDemand() {
@@ -1443,6 +1444,7 @@ void PipelineCache::PumpWarmUp() {
                 g_kzsf_pipeline_total_ns / 1e9);
     // The idle threads stay parked (StopWarmUp).
     warm.finished = true;
+    SaveVkPipelineCache(false);
     KzsfOverlay::SetBackgroundLoading(0, 0);
     Storage::DataBase::Instance().FinishPreload();
 }

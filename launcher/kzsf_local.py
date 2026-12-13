@@ -61,8 +61,8 @@ PAD_LABELS = {'': 'Default', 'a': 'A / Cross', 'b': 'B / Circle', 'x': 'X / Squa
               'dpleft': 'D-pad left', 'dpright': 'D-pad right'}
 DEFAULTS = dict(game_dir='', cache_dir='', savedata_dir='', profile='Current build',
                 fps='60', window_size='1920x1080', display_mode='windowed', vsync=True,
-                rcas=True, show_fps=True, upscaler='none', async_shaders=False,
-                stale_readback=True, deferred_readback=True, frames_queued='1',
+                rcas=True, show_fps=True, upscaler='none', async_shaders=(not WINDOWS),
+                stale_readback=True, deferred_readback=True, frames_queued=('1' if WINDOWS else '2'),
                 unlimited_health=False, infinite_ammo=False,
                 controller_look_gain='100', controller_aim_gain='100', controller_turn_speed='100',
                 controller_pitch_speed='100', keys={}, pads={})
@@ -257,6 +257,10 @@ def launch_spec(values, folder):
     beta = values['profile'] == 'Beta memory layout (test)'
     if WINDOWS:
         env['PATH'] = r'C:\msys64\clang64\bin' + ';' + env.get('PATH', '')
+    else:
+        env.setdefault('__GL_SHADER_DISK_CACHE', '1')
+        env.setdefault('__GL_SHADER_DISK_CACHE_SIZE', '2147483648')
+        env.setdefault('__GL_SHADER_DISK_CACHE_SKIP_CLEANUP', '1')
     env.update(
         KZSF_VIRTUAL_TSC='1', KZSF_BETA_MEMORY_LAYOUT='1' if beta else '0',
         KZSF_UNLIMITED_HEALTH=str(int(values.get('unlimited_health',False))),

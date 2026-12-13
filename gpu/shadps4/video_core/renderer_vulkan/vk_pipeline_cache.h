@@ -3,7 +3,11 @@
 
 #pragma once
 
+#include <atomic>
+#include <chrono>
+#include <filesystem>
 #include <functional>
+#include <mutex>
 #include <unordered_map>
 #include <shared_mutex>
 #include <variant>
@@ -136,6 +140,7 @@ public:
     bool StartBackgroundWarmUp();
     void StartOnDemand();
     void Sync();
+    void SaveVkPipelineCache(bool merge_workers = true);
     void ReportCompilerStats();
 
     bool LoadComputePipeline(Serialization::Archive& ar);
@@ -183,6 +188,7 @@ private:
     void PublishShaders(bool wait = false);
     void PublishGraphics(bool wait = false);
     void FinishCompilations();
+    void MaybeSaveVkPipelineCache();
     void SeedWorkerCaches();
     bool CheckCacheProfile();
     std::array<std::vector<u32>, MaxShaderStages> preloaded_spv;
@@ -246,6 +252,10 @@ private:
     PipelineSelection sel{}; ///< GPU thread selection state
     ComputePipelineKey compute_key{};
     u32 num_new_pipelines{}; // new pipelines added to the cache since the game start
+    std::mutex vk_cache_io_mutex;
+    std::filesystem::path vk_pipeline_cache_path;
+    std::atomic<u32> last_saved_vk_cache_pipelines{0};
+    std::chrono::steady_clock::time_point last_vk_cache_save{std::chrono::steady_clock::now()};
 
     // Only if Config::collectShadersForDebug()
     tsl::robin_map<vk::ShaderModule,

@@ -216,10 +216,24 @@ void Swapchain::FindPresentMode() {
     // driver has it, else Immediate (tearing allowed), else Fifo.
     vsync = KzsfSettings::Get().vsync;
     const auto has = [&](vk::PresentModeKHR mode) { return std::ranges::find(modes, mode) != modes.cend(); };
+#ifdef _WIN32
     present_mode = vsync ? vk::PresentModeKHR::eFifo
                    : has(vk::PresentModeKHR::eMailbox) ? vk::PresentModeKHR::eMailbox
                    : has(vk::PresentModeKHR::eImmediate) ? vk::PresentModeKHR::eImmediate
                                                          : vk::PresentModeKHR::eFifo;
+#else
+    const char* fifo_env = std::getenv("KZSF_VSYNC_FIFO");
+    const bool fifo_forced = fifo_env && fifo_env[0] == '1';
+    if (vsync) {
+        present_mode = (!fifo_forced && has(vk::PresentModeKHR::eMailbox))
+                           ? vk::PresentModeKHR::eMailbox
+                           : vk::PresentModeKHR::eFifo;
+    } else {
+        present_mode = has(vk::PresentModeKHR::eMailbox) ? vk::PresentModeKHR::eMailbox
+                       : has(vk::PresentModeKHR::eImmediate) ? vk::PresentModeKHR::eImmediate
+                                                             : vk::PresentModeKHR::eFifo;
+    }
+#endif
     std::printf("Swapchain: VSync %s (%s)\n", vsync ? "on" : "off", vk::to_string(present_mode).c_str());
 }
 

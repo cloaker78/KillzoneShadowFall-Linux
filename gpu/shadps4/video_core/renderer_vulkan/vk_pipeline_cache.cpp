@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <mutex>
 #include <ranges>
 #include <string>
@@ -16,6 +17,7 @@
 #include "common/thread.h"
 #include "common/io_file.h"
 #include "common/path_util.h"
+#include "common/elf_info.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
@@ -391,9 +393,45 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .dref_broadcast = LightingTest::Current().dref,
     };
 
-    auto [cache_result, cache] = instance.GetDevice().createPipelineCacheUnique({});
+    if (!Common::ElfInfo::Instance().GameSerial().empty()) {
+        vk_pipeline_cache_path =
+            Common::FS::GetUserPath(Common::FS::PathType::CacheDir) /
+            Common::ElfInfo::Instance().GameSerial() / "vk_pipeline_cache.bin";
+    }
+    std::vector<u8> initial_data;
+    if (!vk_pipeline_cache_path.empty()) {
+        std::ifstream in(vk_pipeline_cache_path, std::ios::binary | std::ios::ate);
+        if (in) {
+            const auto size = in.tellg();
+            if (size > 0 && size <= std::streamoff(256u * 1024u * 1024u)) {
+                initial_data.resize(static_cast<size_t>(size));
+                in.seekg(0);
+                if (!in.read(reinterpret_cast<char*>(initial_data.data()), size)) {
+                    initial_data.clear();
+                }
+            }
+        }
+    }
+    vk::PipelineCacheCreateInfo cache_ci{};
+    if (!initial_data.empty()) {
+        cache_ci.initialDataSize = initial_data.size();
+        cache_ci.pInitialData = initial_data.data();
+    }
+    auto [cache_result, cache] = instance.GetDevice().createPipelineCacheUnique(cache_ci);
+    if (cache_result != vk::Result::eSuccess && !initial_data.empty()) {
+        LOG_WARNING(Render_Vulkan, "Failed to load Vulkan pipeline cache ({}); starting fresh",
+                    vk::to_string(cache_result));
+        initial_data.clear();
+        auto [retry_result, retry_cache] = instance.GetDevice().createPipelineCacheUnique({});
+        cache_result = retry_result;
+        cache = std::move(retry_cache);
+    }
     ASSERT_MSG(cache_result == vk::Result::eSuccess, "Failed to create pipeline cache: {}",
                vk::to_string(cache_result));
+    if (!initial_data.empty()) {
+        std::printf("Vulkan pipeline cache: loaded %.2f MiB\n",
+                    initial_data.size() / (1024.0 * 1024.0));
+    }
     pipeline_cache = std::move(cache);
     // kzsf: the compiler threads always exist; the in-game menu switches async compilation live
     // (KzsfSettings::async_shaders, KZSF_ASYNC_SHADERS at start).
@@ -593,7 +631,80 @@ void PipelineCache::PublishShaders(bool wait) {
     }
 }
 
+void PipelineCache::SaveVkPipelineCache(bool merge_workers) {
+    if (vk_pipeline_cache_path.empty() || !pipeline_cache) {
+        return;
+    }
+    std::scoped_lock lock{vk_cache_io_mutex};
+    if (merge_workers && !worker_pipeline_caches.empty()) {
+        std::vector<vk::PipelineCache> sources;
+        sources.reserve(worker_pipeline_caches.size());
+        for (const auto& worker_cache : worker_pipeline_caches) {
+            if (worker_cache) {
+                sources.push_back(*worker_cache);
+            }
+        }
+        if (!sources.empty()) {
+            const auto merge_res =
+                instance.GetDevice().mergePipelineCaches(*pipeline_cache, sources);
+            if (merge_res != vk::Result::eSuccess) {
+                LOG_WARNING(Render_Vulkan, "kzsf: VkPipelineCache merge failed: {}",
+                            vk::to_string(merge_res));
+            }
+        }
+    }
+    auto [data_res, data] = instance.GetDevice().getPipelineCacheData(*pipeline_cache);
+    if (data_res != vk::Result::eSuccess || data.empty()) {
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(vk_pipeline_cache_path.parent_path(), ec);
+    if (ec) {
+        return;
+    }
+    auto temp = vk_pipeline_cache_path;
+    temp += ".tmp";
+    bool written = false;
+    {
+        std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+        if (out) {
+            out.write(reinterpret_cast<const char*>(data.data()), data.size());
+            out.flush();
+            written = bool(out) && !out.fail();
+        }
+    }
+    bool renamed = false;
+    if (written) {
+#ifdef _WIN32
+        renamed = MoveFileExW(temp.c_str(), vk_pipeline_cache_path.c_str(),
+                              MOVEFILE_REPLACE_EXISTING) != 0;
+#else
+        std::filesystem::rename(temp, vk_pipeline_cache_path, ec);
+        renamed = !ec;
+#endif
+    }
+    if (!renamed) {
+        std::filesystem::remove(temp, ec);
+        return;
+    }
+    last_saved_vk_cache_pipelines.store(num_new_pipelines, std::memory_order_relaxed);
+    last_vk_cache_save = std::chrono::steady_clock::now();
+}
+
+void PipelineCache::MaybeSaveVkPipelineCache() {
+    const u32 saved = last_saved_vk_cache_pipelines.load(std::memory_order_relaxed);
+    if (num_new_pipelines <= saved) {
+        return;
+    }
+    const u32 delta = num_new_pipelines - saved;
+    const auto now = std::chrono::steady_clock::now();
+    if (delta >= 128 || (delta >= 16 && now - last_vk_cache_save >= std::chrono::seconds(30))) {
+        SaveVkPipelineCache(pending_graphics.empty());
+    }
+}
+
 void PipelineCache::PublishGraphics(bool wait) {
+    bool published = false;
     for (auto it = pending_graphics.begin(); it != pending_graphics.end();) {
         auto build = it.value();
         if (wait) {
@@ -614,7 +725,11 @@ void PipelineCache::PublishGraphics(bool wait) {
         RegisterPipelineData(key, std::hash<GraphicsPipelineKey>{}(key), build->data);
         graphics_pipelines.emplace(key, std::move(build->pipeline));
         ++num_new_pipelines;
+        published = true;
         it = pending_graphics.erase(it);
+    }
+    if (published && !wait) {
+        MaybeSaveVkPipelineCache();
     }
 }
 
@@ -624,14 +739,9 @@ void PipelineCache::FinishCompilations() {
         compiler->Stop();
         PublishShaders(true);
         PublishGraphics(true);
-        std::vector<vk::PipelineCache> sources;
-        for (const auto& cache : worker_pipeline_caches) {
-            sources.push_back(*cache);
-        }
-        const auto result = instance.GetDevice().mergePipelineCaches(*pipeline_cache, sources);
-        if (result != vk::Result::eSuccess) {
-            LOG_ERROR(Render_Vulkan, "kzsf: compiler cache merge failed: {}", vk::to_string(result));
-        }
+        SaveVkPipelineCache(true);
+    } else {
+        SaveVkPipelineCache(false);
     }
 }
 
@@ -772,6 +882,7 @@ const GraphicsPipeline* PipelineCache::GetGraphicsPipeline(const DrawIndirectPar
 
         RegisterPipelineData(sel.graphics_key, pipeline_hash, sdata);
         ++num_new_pipelines;
+        MaybeSaveVkPipelineCache();
 
         if (EmulatorSettings.IsShaderCollect()) {
             for (auto stage = 0; stage < MaxShaderStages; ++stage) {
@@ -805,6 +916,7 @@ const ComputePipeline* PipelineCache::GetComputePipeline() {
                                                        sel.modules[0], sdata, false);
         RegisterPipelineData(compute_key, sdata);
         ++num_new_pipelines;
+        MaybeSaveVkPipelineCache();
 
         if (EmulatorSettings.IsShaderCollect()) {
             auto& m = sel.modules[0];

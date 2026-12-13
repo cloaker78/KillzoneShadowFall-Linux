@@ -72,12 +72,16 @@ for patch in gpu/patches/fsr-vulkan/*.patch; do
     fi
 done
 cmake -S gpu -B out/gpu -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DKZSF_PGO="$pgo" \
-    -DKZSF_LTO="${KZSF_LTO:-ON}" -DKZSF_PGO_DIR="$PWD/pgo" >/dev/null
+    -DKZSF_LTO="${KZSF_LTO:-ON}" -DKZSF_PGO_DIR="$PWD/pgo" -DKZSF_MARCH="${KZSF_MARCH:-}" >/dev/null
 echo "GPU library: PGO $pgo, LTO ${KZSF_LTO:-ON}"
 # A failed GPU build must stop here: an older libkzsfgpu.so would otherwise be used silently.
 if ! ninja -C out/gpu kzsfgpu > out/gpu-build.log 2>&1; then
     grep -v '^\[' out/gpu-build.log | tail -40 >&2
     echo 'GPU library build failed (full log: out/gpu-build.log)' >&2; exit 1
+fi
+march_flags=()
+if [[ -n ${KZSF_MARCH:-} ]]; then
+    march_flags=("-march=${KZSF_MARCH}")
 fi
 # $ORIGIN/gpu: packaged copies keep the library next to the binary without patching it.
 gpu=(-Lout/gpu -lkzsfgpu -Wl,-rpath,'$ORIGIN/gpu' -Wl,-rpath,"$PWD/out/gpu" -rdynamic)
@@ -86,7 +90,7 @@ runtime=(src/runtime*.c)
 atrac9=(third_party/LibAtrac9/C/src/*.c)
 if [[ ! -f out/libatrac9.a || -n $(find third_party/LibAtrac9/C/src -newer out/libatrac9.a -name '*.c') ]]; then
     rm -rf out/atrac9 && mkdir -p out/atrac9
-    for source in "${atrac9[@]}"; do "$CC" -std=c99 -O2 -g -w -c "$source" -o "out/atrac9/$(basename "${source%.c}").o"; done
+    for source in "${atrac9[@]}"; do "$CC" -std=c99 -O3 -g "${march_flags[@]}" -w -c "$source" -o "out/atrac9/$(basename "${source%.c}").o"; done
     ar rcs out/libatrac9.a out/atrac9/*.o
 fi
 # isa_emulate runs inside guest code: no XMM/YMM.
@@ -96,7 +100,7 @@ if pkg-config --exists zydis 2>/dev/null; then
     read -r -a zydis_cflags <<< "$(pkg-config --cflags zydis)"
     read -r -a zydis_libs <<< "$(pkg-config --libs zydis)"
 fi
-"$CC" -std=c11 -O2 -g -Wall -Wextra -Werror -pthread -no-pie "${includes[@]}" "${zydis_cflags[@]}" -I. -Isrc src/probe.c "${runtime[@]}" src/cpu_check.c src/vulkan_smoke.c out/isa_emulate.o src/isa_rewrite.c src/tsc_patch.c out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" "${zydis_libs[@]}" -o out/kzsf-probe
+"$CC" -std=c11 -O3 -g "${march_flags[@]}" -Wall -Wextra -Werror -pthread -no-pie "${includes[@]}" "${zydis_cflags[@]}" -I. -Isrc src/probe.c "${runtime[@]}" src/cpu_check.c src/vulkan_smoke.c out/isa_emulate.o src/isa_rewrite.c src/tsc_patch.c out/libatrac9.a -lm "${gpu[@]}" "${libraries[@]}" "${zydis_libs[@]}" -o out/kzsf-probe
 if [[ ! -f out/renderer-stability-toggles.txt ]]; then
     printf '155664\n' > out/renderer-stability-toggles.txt
 fi
