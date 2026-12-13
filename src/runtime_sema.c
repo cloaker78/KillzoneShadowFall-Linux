@@ -230,11 +230,21 @@ static ABI int32_t posix_sem_post(uint32_t *sem) {
     return r ? posix_errno(r) : 0;
 }
 static ABI int32_t posix_sem_timedwait(uint32_t *sem, const struct timespec *abstime) {
-    if (!sem || !abstime) return posix_errno(ERR(22));
+    if (!sem || !abstime || abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000)
+        return posix_errno(ERR(22));
     struct timespec now;
-    if (clock_gettime(WAIT_CLOCK,&now)) return posix_errno(ERR(22));
-    int64_t us=((int64_t)abstime->tv_sec-now.tv_sec)*1000000+((int64_t)abstime->tv_nsec-now.tv_nsec)/1000;
-    uint32_t timeout=us>0 ? (uint32_t)us : 0;
+    if (clock_gettime(CLOCK_REALTIME,&now)) return posix_errno(ERR(22));
+    int64_t sec=(int64_t)abstime->tv_sec-(int64_t)now.tv_sec;
+    int64_t nsec=(int64_t)abstime->tv_nsec-(int64_t)now.tv_nsec;
+    uint32_t timeout;
+    if (sec>4294) {
+        timeout=UINT32_MAX;
+    } else if (sec<-1) {
+        timeout=0;
+    } else {
+        int64_t us=sec*1000000+nsec/1000;
+        timeout=us<=0 ? 0 : us>(int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)us;
+    }
     int32_t r=sem_wait(*sem,1,&timeout);
     return r ? posix_errno(r) : 0;
 }

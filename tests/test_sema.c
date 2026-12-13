@@ -116,6 +116,34 @@ static void cancellation(void) {
     assert(pthread_join(second,NULL)==0 && (uint32_t)b.result==0x8002000d);
     assert((uint32_t)poll_sem(id,1)==0x80020003);
 }
+static void posix_timedwait(void) {
+    typedef int32_t (ABI *PosixSemInit)(uint32_t *,int,uint32_t);
+    typedef int32_t (ABI *PosixSemDestroy)(uint32_t *);
+    typedef int32_t (ABI *PosixSemTimedWait)(uint32_t *,const struct timespec *);
+    typedef int32_t (ABI *PosixSemPost)(uint32_t *);
+    PosixSemInit p_init=GET(PosixSemInit,"pDuPEf3m4fI#libkernel");
+    PosixSemDestroy p_destroy=GET(PosixSemDestroy,"cDW233RAwWo#libkernel");
+    PosixSemTimedWait p_timedwait=GET(PosixSemTimedWait,"w5IHyvahg-o#libkernel");
+    PosixSemPost p_post=GET(PosixSemPost,"IKP8typ0QUk#libkernel");
+    assert(p_init && p_destroy && p_timedwait && p_post);
+    uint32_t sem=0;
+    assert(p_init(&sem,0,0)==0);
+    struct timespec abs={0}, t0={0}, t1={0};
+    assert(clock_gettime(CLOCK_REALTIME,&abs)==0);
+    abs.tv_nsec+=20000000;
+    if (abs.tv_nsec>=1000000000) { abs.tv_sec+=1; abs.tv_nsec-=1000000000; }
+    assert(clock_gettime(CLOCK_MONOTONIC,&t0)==0);
+    assert(p_timedwait(&sem,&abs)==-1 && *runtime_errno()==60);
+    assert(clock_gettime(CLOCK_MONOTONIC,&t1)==0);
+    int64_t elapsed_ms=((int64_t)t1.tv_sec-t0.tv_sec)*1000+((int64_t)t1.tv_nsec-t0.tv_nsec)/1000000;
+    assert(elapsed_ms<1000);
+    assert(p_post(&sem)==0);
+    assert(clock_gettime(CLOCK_REALTIME,&abs)==0);
+    abs.tv_nsec+=20000000;
+    if (abs.tv_nsec>=1000000000) { abs.tv_sec+=1; abs.tv_nsec-=1000000000; }
+    assert(p_timedwait(&sem,&abs)==0);
+    assert(p_destroy(&sem)==0);
+}
 int main(int argc,char **argv) {
     setup();
     if (argc>1 && !strcmp(argv[1],"--priority")) {
@@ -129,7 +157,7 @@ int main(int argc,char **argv) {
     }
     if (argc>1 && !strcmp(argv[1],"--concurrency")) concurrency();
     else if (argc>1 && !strcmp(argv[1],"--cancel-delete")) cancellation();
-    else lifecycle();
+    else { lifecycle(); posix_timedwait(); }
     puts("PASS: semaphore contracts");
     return 0;
 }

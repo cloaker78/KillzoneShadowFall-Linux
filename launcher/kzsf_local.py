@@ -340,7 +340,8 @@ def launch_spec(values, folder):
                    KZSF_CHARACTER_BUNDLE_TEST='1',KZSF_CHARACTER_PRESERVE_SOURCE_BODY='0',
                    KZSF_CHARACTER_FACE_PLAYER_ANIMATION_CONTROL='0')
     command = [str(ROOT/executable), 'out/boot-linked.bin', '--content-profile',
-               'out/content.bin', '--app0', values['game_dir']]
+               'out/content.bin', '--app0', values['game_dir'],
+               '--user', str(ROOT/'user'), '--timeout', '0']
     return dict(command=command, env=env, cwd=str(ROOT), folder=str(folder))
 
 def session_window_icon(command, folder):
