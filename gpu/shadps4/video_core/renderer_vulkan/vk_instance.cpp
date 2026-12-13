@@ -330,7 +330,20 @@ bool Instance::CreateDevice() {
 
     // Optional
     maintenance_5 = add_extension(VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
-    pipeline_binaries = PipelineBinaryCacheRequested() && maintenance_5 &&
+#ifdef __linux__
+    // NVIDIA Linux drivers (observed on 620.85.02) clobber saved %rbx inside
+    // vkGetPipelineKeyKHR(device, nullptr, &key) when querying the global key.
+    const char* binary_env = std::getenv("KZSF_PIPELINE_BINARIES");
+    const bool pipeline_binary_allowed =
+        PipelineBinaryCacheRequested() && (properties.vendorID != 0x10DE || (binary_env && *binary_env == '1'));
+    if (properties.vendorID == 0x10DE && !(binary_env && *binary_env == '1')) {
+        LOG_INFO(Render_Vulkan,
+                 "Pipeline binary cache disabled by default on Linux NVIDIA; using normal compilation");
+    }
+#else
+    const bool pipeline_binary_allowed = PipelineBinaryCacheRequested();
+#endif
+    pipeline_binaries = pipeline_binary_allowed && maintenance_5 &&
         feature_chain.get<vk::PhysicalDeviceMaintenance5FeaturesKHR>().maintenance5 &&
         feature_chain.get<vk::PhysicalDevicePipelineBinaryFeaturesKHR>().pipelineBinaries &&
         add_extension(VK_KHR_PIPELINE_BINARY_EXTENSION_NAME);
