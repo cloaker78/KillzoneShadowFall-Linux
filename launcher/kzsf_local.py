@@ -13,6 +13,7 @@ import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
 
 ROOT = Path(__file__).resolve().parent.parent
+WINDOWS = sys.platform == 'win32'
 LAUNCHER_VERSION = '0.3.0'
 KOFI_URL = 'https://ko-fi.com/R6R524N7X'
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -40,9 +41,9 @@ OPTION_LABELS = {
                      '0':'Game default', '0.5':'Slightly softer (+0.5)', '1':'Softer (+1)', '2':'Softer (+2)'},
 }
 RENDER_OUTPUTS = ('1920x1080','2560x1440','3200x1800','3840x2160')
-GRAPHICS_EXE = 'out/kzsf-game.exe'
-PROFILES = {'Current build': 'out/kzsf-game.exe',
-            'Beta memory layout (test)': 'out/kzsf-game.exe'}
+GRAPHICS_EXE = 'out/kzsf-game.exe' if WINDOWS else 'out/kzsf-probe'
+PROFILES = {'Current build': GRAPHICS_EXE,
+            'Beta memory layout (test)': GRAPHICS_EXE}
 BUTTONS = [('cross','Cross / Jump','Space','a'), ('circle','Circle','Left Ctrl','b'),
            ('square','Square','E','x'), ('triangle','Triangle','Q','y'),
            ('l1','L1','1','leftshoulder'), ('r1','R1','3','rightshoulder'),
@@ -254,7 +255,9 @@ def launch_spec(values, folder):
                 'KZSF_FREE_CAMERA_BODY','KZSF_CAMERA_OBSERVER','KZSF_CAMERA_CALL_BRIDGE','KZSF_THIRD_PERSON_TEST','KZSF_THIRD_PERSON_AUTOTEST'):
         env.pop(key, None)
     beta = values['profile'] == 'Beta memory layout (test)'
-    env.update(PATH=r'C:\msys64\clang64\bin'+';'+env.get('PATH',''),
+    if WINDOWS:
+        env['PATH'] = r'C:\msys64\clang64\bin' + ';' + env.get('PATH', '')
+    env.update(
         KZSF_VIRTUAL_TSC='1', KZSF_BETA_MEMORY_LAYOUT='1' if beta else '0',
         KZSF_UNLIMITED_HEALTH=str(int(values.get('unlimited_health',False))),
         KZSF_INFINITE_AMMO=str(int(values.get('infinite_ammo',False))),
@@ -812,23 +815,42 @@ class Launcher:
             self.play_button.configure(text='PLAY GAME' if ok else 'SET UP GAME')
             self.session_label.configure(text='Ready to play.' if ok else 'Select your game folder to get started.',fg=GREEN if ok else MUTED)
     def open_folder(self,path):
-        path.mkdir(parents=True,exist_ok=True); os.startfile(str(path))
+        path.mkdir(parents=True,exist_ok=True)
+        if WINDOWS:
+            os.startfile(str(path))
+        else:
+            subprocess.Popen(['xdg-open', str(path)], stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     def play(self):
         if self.preparing is not None: return
         if self.monitor and self.monitor.poll() is None: return
-        if os.name=='nt':
+        if WINDOWS:
             # Recognize both the renamed game and older local/test runtimes.
             for executable in ('kzsf-game.exe','kzsf-probe*'):
                 running=subprocess.run(['tasklist','/FI',f'IMAGENAME eq {executable}','/FO','CSV','/NH'],
-                    capture_output=True,text=True,errors='replace',creationflags=subprocess.CREATE_NO_WINDOW)
+                    capture_output=True,text=True,errors='replace',creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
                 if 'kzsf-game.exe' in running.stdout.lower() or 'kzsf-probe' in running.stdout.lower():
                     messagebox.showinfo('Game already running','Close the current Killzone game before starting another session.',parent=self.root); return
+        else:
+            try:
+                running=subprocess.run(['pgrep','-x','kzsf-probe'],capture_output=True,text=True)
+                if running.returncode==0 and running.stdout.strip():
+                    messagebox.showinfo('Game already running','Close the current Killzone game before starting another session.',parent=self.root); return
+            except FileNotFoundError:
+                pass
         self.refresh_ready()
         if not self.game_ok: self.show_tab('Game'); self.browse(); return
         values=self.gather()
         exe=ROOT/executable_for(values)
-        for path in (exe,ROOT/'out/renderer-stability-toggles.txt'):
-            if not path.is_file(): messagebox.showerror('Installation incomplete',f'A required application file is missing:\n{path.name}\n\nExtract the entire release ZIP again, then open the launcher from the extracted folder.',parent=self.root); return
+        toggles=ROOT/'out/renderer-stability-toggles.txt'
+        if exe.is_file() and not toggles.is_file():
+            toggles.parent.mkdir(parents=True,exist_ok=True)
+            toggles.write_text('155664\n',encoding='ascii')
+        for path in (exe,toggles):
+            if not path.is_file():
+                detail=('Build the port first with `bash build.sh`.' if not WINDOWS else
+                        'Extract the entire release ZIP again, then open the launcher from the extracted folder.')
+                messagebox.showerror('Installation incomplete',f'A required application file is missing:\n{path.name}\n\n{detail}',parent=self.root); return
         try:
             prepare_storage(values)
             persist(values)

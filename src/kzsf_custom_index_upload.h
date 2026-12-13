@@ -41,6 +41,7 @@ static inline uintptr_t kzsf_custom_index_create(const unsigned char *data,size_
 }
 static inline int kzsf_custom_index_upload_test(const unsigned char *data,size_t size,uint32_t vertices,KzsfCustomIndexApi api) {
     uintptr_t resource=kzsf_custom_index_create(data,size,vertices,api);
-    if(resource)api.release(resource);return resource!=0;
+    if(resource)api.release(resource);
+    return resource!=0;
 }
 #endif

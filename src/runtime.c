@@ -1,4 +1,7 @@
 /* Narrow, explicit PS4 libc contracts. No automatic success stubs. */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #define _CRT_RAND_S
 #include "runtime.h"
 #include "gpu/kzsfgpu.h"

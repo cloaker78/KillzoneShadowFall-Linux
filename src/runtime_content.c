@@ -1,5 +1,8 @@
 /* Offline AppContent provider for the configured base-game profile.
  * No package/DLC mounting, downloads, entitlement or license emulation. */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "runtime.h"
 #include <stdio.h>
 #include <stdlib.h>

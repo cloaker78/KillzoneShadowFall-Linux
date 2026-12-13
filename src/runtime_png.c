@@ -3,6 +3,9 @@
  * PNG decoding is not implemented. The entry points resolve so the guest's image
  * loader can run, and report an unsupported-format error so it takes its own
  * "image missing" path instead of stopping on an unresolved import. */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "runtime.h"
 #include <stdio.h>
 #include <string.h>

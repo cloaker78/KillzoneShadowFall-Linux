@@ -24,6 +24,21 @@
 #endif
 #ifdef _WIN32
 #include <windows.h>
+#include <tlhelp32.h>
+#else
+#include <sys/mman.h>
+#include <malloc.h>
+#include <unistd.h>
+#include <signal.h>
+#include <ucontext.h>
+#include <fcntl.h>
+#include <dlfcn.h>
+#include <execinfo.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
+#include <SDL3/SDL.h>
+#include "kzsf_linux_ctx.h"
+#endif
 #include "kzsf_postfx_dump_win.h"
 #include "kzsf_prompt_trace_win.h"
 #include "kzsf_prompt_pc_win.h"
@@ -49,26 +64,12 @@
 #include "kzsf_aim_controls_win.h"
 #include "kzsf_camera_controls_win.h"
 #include "kzsf_custom_vertex_probe.h"
-#include <tlhelp32.h>
-#else
-#include <sys/mman.h>
-#include <malloc.h>
-#include <unistd.h>
-#include <signal.h>
-#include <ucontext.h>
-#include <fcntl.h>
-#include <dlfcn.h>
-#include <execinfo.h>
-#include <sys/syscall.h>
-#include <sys/uio.h>
-#endif
 
 typedef struct { uint64_t address, size, flags; } Segment;
 typedef struct { uint64_t target, kind, value, addend; } Reloc;
 static char (*names)[128];
 static uint64_t import_count;
 static unsigned char *image;
-#ifdef _WIN32
 static unsigned char *kzsf_health_trace_site;
 static unsigned kzsf_health_trace_count;
 static int kzsf_player_protection;
@@ -154,12 +155,28 @@ static void kzsf_rate_log(int pitch,float in,float out,unsigned user) {
     fflush(stderr);
 }
 static int kzsf_turn_write(void *opaque,uintptr_t address,const void *data,size_t size) {
-    (void)opaque; SIZE_T written=0;
+    (void)opaque;
+#ifdef _WIN32
+    SIZE_T written=0;
     return WriteProcessMemory(GetCurrentProcess(),(void *)address,data,size,&written) && written==size;
+#else
+    if (!size) return 1;
+    struct iovec local={(void *)(uintptr_t)data,size};
+    struct iovec remote={(void *)address,size};
+    return process_vm_writev(getpid(),&local,1,&remote,1,0)==(ssize_t)size;
+#endif
 }
 static int kzsf_cheat_read(void *opaque,uintptr_t address,void *out,size_t size) {
-    (void)opaque; SIZE_T got=0;
+    (void)opaque;
+#ifdef _WIN32
+    SIZE_T got=0;
     return ReadProcessMemory(GetCurrentProcess(),(void *)address,out,size,&got) && got==size;
+#else
+    if (!size) return 1;
+    struct iovec local={out,size};
+    struct iovec remote={(void *)address,size};
+    return process_vm_readv(getpid(),&local,1,&remote,1,0)==(ssize_t)size;
+#endif
 }
 static void kzsf_camera_observer_summary(void) {
     fprintf(stderr,"KILLZONE_CAMERA_OBSERVER summary selector_calls=%u bind_calls=%u view_calls=%u snapshots=%u\n",
@@ -236,21 +253,21 @@ static void trace_kzsf_health(const CONTEXT *c) {
     unsigned event=__atomic_fetch_add(&kzsf_health_trace_count,1,__ATOMIC_RELAXED);
     if(event>=64) return;
     unsigned char entry[144]={0}, resource[128]={0};
-    uintptr_t resource_address=0; SIZE_T got=0;
-    ReadProcessMemory(GetCurrentProcess(),(void *)c->Rax,entry,sizeof(entry),&got);
-    ReadProcessMemory(GetCurrentProcess(),(void *)(c->Rbp-0x258),&resource_address,sizeof(resource_address),&got);
-    ReadProcessMemory(GetCurrentProcess(),(void *)resource_address,resource,sizeof(resource),&got);
+    uintptr_t resource_address=0;
+    kzsf_cheat_read(NULL,c->Rax,entry,sizeof(entry));
+    kzsf_cheat_read(NULL,c->Rbp-0x258,&resource_address,sizeof(resource_address));
+    kzsf_cheat_read(NULL,resource_address,resource,sizeof(resource));
     fprintf(stderr,"HEALTH_TRACE #%u r10=%016llx hp_address=%016llx manager=%016llx resource=%016llx\n",
-            event,c->R10,c->Rax,c->R14,(unsigned long long)resource_address);
+            event,(unsigned long long)c->R10,(unsigned long long)c->Rax,(unsigned long long)c->R14,(unsigned long long)resource_address);
     float hp,damage; memcpy(&hp,&c->Xmm2,4); memcpy(&damage,&c->Xmm0,4);
-    fprintf(stderr,"  values: current=%g incoming=%g r12=%016llx r13=%016llx\n",(double)hp,(double)damage,c->R12,c->R13);
+    fprintf(stderr,"  values: current=%g incoming=%g r12=%016llx r13=%016llx\n",(double)hp,(double)damage,(unsigned long long)c->R12,(unsigned long long)c->R13);
     fprintf(stderr,"  health entry:"); for(unsigned i=0;i<sizeof(entry);++i) fprintf(stderr,"%s%02x",i%16==0?"\n    ":" ",entry[i]);
     fprintf(stderr,"\n  target resource:"); for(unsigned i=0;i<sizeof(resource);++i) fprintf(stderr,"%s%02x",i%16==0?"\n    ":" ",resource[i]);
     fprintf(stderr,"\n  callers:");
     uintptr_t frame=(uintptr_t)c->Rbp;
     for(unsigned depth=0;depth<8 && frame;++depth) {
         uintptr_t words[2];
-        if(!ReadProcessMemory(GetCurrentProcess(),(void *)frame,words,sizeof(words),&got) || got!=sizeof(words)) break;
+        if(!kzsf_cheat_read(NULL,frame,words,sizeof(words))) break;
         fprintf(stderr," %016llx",(unsigned long long)words[1]);
         if(words[0]<=frame) break;
         frame=words[0];
@@ -271,7 +288,6 @@ static int virtual_tsc_site(uintptr_t address) {
     }
     return lo<sizeof(virtual_tsc_sites)/sizeof(*virtual_tsc_sites) && virtual_tsc_sites[lo]==offset;
 }
-#endif
 static size_t page_size;
 typedef struct { uint64_t base, size, init, tls_address, tls_memsz, tls_filesz, tls_module; } LinkedModule;
 static LinkedModule modules[16];
@@ -292,8 +308,10 @@ static unsigned char *trace_pool;
 volatile uint32_t kzsf_hle_last;
 /* Shared call-order ring: the tracer trampoline records the import index in call order,
  * so a stall watchdog can name the most recent HLE calls. */
+#ifdef _WIN32
 static volatile uint32_t hle_seq;
 static uint32_t hle_ring[4096];
+#endif
 /* Trampoline: record the import index, then jump to the resolved host function.
  * Store-only (no register or stack state touched), so it cannot perturb a call. */
 static void build_trace_stub(unsigned char *o, uint32_t index, uintptr_t target) {
@@ -532,7 +550,53 @@ static void isa_context_regs(CONTEXT *c, IsaRegs *regs, int to_context) {
     for (int i=0;i<16;++i) { if (to_context) *g[i]=regs->gpr[i]; else regs->gpr[i]=*g[i]; }
     if (to_context) c->EFlags=(DWORD)regs->rflags; else regs->rflags=c->EFlags;
 }
-static int kzsf_free_key(int key) {return (GetAsyncKeyState(key)&0x8000)!=0;}
+#endif
+static int kzsf_window_is_focused(void) {
+#ifdef _WIN32
+    DWORD pid=0;
+    GetWindowThreadProcessId(GetForegroundWindow(),&pid);
+    return pid==GetCurrentProcessId();
+#else
+    return kzsfgpu_window_focused();
+#endif
+}
+static int kzsf_free_key(int key) {
+#ifdef _WIN32
+    return (GetAsyncKeyState(key)&0x8000)!=0;
+#else
+    int n=0;
+    const bool *k=SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(&n) : NULL;
+    if (!k) return 0;
+    SDL_Scancode sc=SDL_SCANCODE_UNKNOWN;
+    switch (key) {
+    case 'W': sc=SDL_SCANCODE_W; break;
+    case 'A': sc=SDL_SCANCODE_A; break;
+    case 'S': sc=SDL_SCANCODE_S; break;
+    case 'D': sc=SDL_SCANCODE_D; break;
+    case 'Q': sc=SDL_SCANCODE_Q; break;
+    case 'E': sc=SDL_SCANCODE_E; break;
+    case VK_PRIOR: sc=SDL_SCANCODE_PAGEUP; break;
+    case VK_NEXT:  sc=SDL_SCANCODE_PAGEDOWN; break;
+    case VK_LEFT:  sc=SDL_SCANCODE_LEFT; break;
+    case VK_RIGHT: sc=SDL_SCANCODE_RIGHT; break;
+    case VK_UP:    sc=SDL_SCANCODE_UP; break;
+    case VK_DOWN:  sc=SDL_SCANCODE_DOWN; break;
+    case VK_F6:    sc=SDL_SCANCODE_F6; break;
+    case VK_F7:    sc=SDL_SCANCODE_F7; break;
+    case VK_F8:    sc=SDL_SCANCODE_F8; break;
+    case VK_F9:    sc=SDL_SCANCODE_F9; break;
+    case VK_F10:   sc=SDL_SCANCODE_F10; break;
+    case VK_SHIFT:
+        return (SDL_SCANCODE_LSHIFT<n && k[SDL_SCANCODE_LSHIFT]) ||
+               (SDL_SCANCODE_RSHIFT<n && k[SDL_SCANCODE_RSHIFT]);
+    case VK_CONTROL:
+        return (SDL_SCANCODE_LCTRL<n && k[SDL_SCANCODE_LCTRL]) ||
+               (SDL_SCANCODE_RCTRL<n && k[SDL_SCANCODE_RCTRL]);
+    default: return 0;
+    }
+    return sc!=SDL_SCANCODE_UNKNOWN && (int)sc<n && k[sc];
+#endif
+}
 static void kzsf_free_input(int active) {
     runtime_pad_free_camera(active);kzsfgpu_free_camera_input(active);
 }
@@ -545,9 +609,7 @@ static const float *kzsf_free_camera_update(CONTEXT *c,int combined) {
         kzsf_free_camera.active=0;kzsf_free_input(0);
         kzsf_free_camera_view=c->Rbx;
     }
-    DWORD foreground_pid=0;
-    GetWindowThreadProcessId(GetForegroundWindow(),&foreground_pid);
-    int allowed=foreground_pid==GetCurrentProcessId() && !kzsfgpu_overlay_captures_input();
+    int allowed=kzsf_window_is_focused() && !kzsfgpu_overlay_captures_input();
     int toggle=kzsf_free_key(combined ? VK_F9 : VK_F8),reset=kzsf_free_key(combined ? VK_F10 : VK_F7);
     int camera_request=combined ? kzsfgpu_camera_request(1) : -1;
     if((allowed && toggle && !kzsf_free_camera_toggle_down) ||
@@ -631,10 +693,8 @@ static void kzsf_camera_observe_view(const CONTEXT *c,unsigned hit,int direct_ca
         if(kzsf_zoom_read(kzsf_cheat_read,NULL,kzsf_cj_owner,0x200,&owned_model,8) && owned_model==kzsf_cj_model)
             kzsf_observer_body_visibility(stderr,kzsf_cj_owner,(uintptr_t)image,kzsf_cheat_read,NULL,runtime_thread_tcb_peek());
     }
-    DWORD foreground_pid=0;
-    GetWindowThreadProcessId(GetForegroundWindow(),&foreground_pid);
-    int key=foreground_pid==GetCurrentProcessId() &&
-        !kzsfgpu_overlay_captures_input() && kzsf_free_key(VK_F6);
+    int focused=kzsf_window_is_focused();
+    int key=focused && !kzsfgpu_overlay_captures_input() && kzsf_free_key(VK_F6);
     if((hit==1 || (key && !kzsf_camera_observer_key)) &&
        kzsf_camera_observer_samples<KZSF_CAMERA_OBSERVER_LIMIT) {
         fprintf(stderr,"KILLZONE_CAMERA_OBSERVER snapshot=%u tick=%llu reason=%s selector_calls=%u bind_calls=%u view_calls=%u\n",
@@ -666,7 +726,7 @@ static void kzsf_camera_observe_view(const CONTEXT *c,unsigned hit,int direct_ca
         character_selector_test=value && !strcmp(value,"1");
     }
     if(character_swap_test && direct_call && !__atomic_load_n(&kzsf_character_level_transition,__ATOMIC_ACQUIRE)) {
-        int input_active=foreground_pid==GetCurrentProcessId() && !kzsfgpu_overlay_captures_input();
+        int input_active=focused && !kzsfgpu_overlay_captures_input();
         int pressed=input_active && kzsf_free_key(VK_F7);
         const char *overlay_keys_mode=getenv("KZSF_CHARACTER_OVERLAY_TEST");
         int overlay_keys=overlay_keys_mode && !strcmp(overlay_keys_mode,"1");
@@ -902,8 +962,7 @@ static uintptr_t kzsf_camera_ignore_grenade(void *opaque,uintptr_t association) 
     return contact->entity;
 }
 static void kzsf_third_person_update(uintptr_t render,uintptr_t view,unsigned frame) {
-    DWORD pid=0;GetWindowThreadProcessId(GetForegroundWindow(),&pid);
-    int focused=pid==GetCurrentProcessId() && !kzsfgpu_overlay_captures_input();
+    int focused=kzsf_window_is_focused() && !kzsfgpu_overlay_captures_input();
     int key=focused && kzsf_free_key(VK_F8);const char *why="disabled";
     int camera_request=kzsfgpu_camera_request(0);
     if(camera_request>=0)kzsf_third_person.requested=camera_request;
@@ -1822,14 +1881,12 @@ static ABI void kzsf_character_render_visit(uintptr_t node) {
     if(map.channels.data && map.channels.data!=map.joints.data)((KzsfCharacterQueryFree)(base+0x3295d0))(map.channels.data);
     if(map.joints.data)((KzsfCharacterQueryFree)(base+0x3295d0))(map.joints.data);
 }
-static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
-    const EXCEPTION_RECORD *record=info->ExceptionRecord;
-    DWORD code=record->ExceptionCode;
-    if(code==EXCEPTION_BREAKPOINT && kzsf_camera_observer_enabled) {
-        CONTEXT *c=info->ContextRecord;int kind=-1;
-        if(record->ExceptionAddress==image+KZSF_CAMERA_SELECT_ENTRY+1)kind=0;
-        else if(record->ExceptionAddress==image+KZSF_CAMERA_BIND_ENTRY+1)kind=1;
-        else if(record->ExceptionAddress==image+KZSF_FREE_CAMERA_SITE)kind=2;
+static int kzsf_handle_breakpoint(CONTEXT *c, uintptr_t address) {
+    if(kzsf_camera_observer_enabled) {
+        int kind=-1;
+        if(address==(uintptr_t)image+KZSF_CAMERA_SELECT_ENTRY+1)kind=0;
+        else if(address==(uintptr_t)image+KZSF_CAMERA_BIND_ENTRY+1)kind=1;
+        else if(address==(uintptr_t)image+KZSF_FREE_CAMERA_SITE)kind=2;
         if(kind>=0) {
             unsigned hit=__atomic_add_fetch(&kzsf_camera_observer_hits[kind],1,__ATOMIC_RELAXED);
             if(TryAcquireSRWLockExclusive(&kzsf_camera_observer_lock)) {
@@ -1842,16 +1899,15 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
                 ReleaseSRWLockExclusive(&kzsf_camera_observer_lock);
             }
             if(kzsf_observer_replay(c,(uintptr_t)image,(unsigned)kind,kzsf_cheat_read,NULL))
-                return EXCEPTION_CONTINUE_EXECUTION;
+                return 1;
         }
     }
-    if(code==EXCEPTION_BREAKPOINT && kzsf_free_camera_body_test) {
-        CONTEXT *c=info->ContextRecord;
+    if(kzsf_free_camera_body_test) {
         int kind=-1,changed=0,ok=0;
         int active=__atomic_load_n(&kzsf_free_camera_body_active,__ATOMIC_ACQUIRE);
-        if(record->ExceptionAddress==image+KZSF_MODEL_FP_SITE) {
+        if(address==(uintptr_t)image+KZSF_MODEL_FP_SITE) {
             kind=0;ok=kzsf_model_fp(c,(uintptr_t)image,active,kzsf_cheat_read,NULL,&changed);
-        } else if(record->ExceptionAddress==image+KZSF_MODEL_WORLD_SITE) {
+        } else if(address==(uintptr_t)image+KZSF_MODEL_WORLD_SITE) {
             kind=1;
             if(active && __atomic_load_n(&kzsf_third_person_hide_body,__ATOMIC_ACQUIRE))
                 kzsf_model_world_hidden(c,(uintptr_t)image,&changed);
@@ -1863,68 +1919,65 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
                 fprintf(stderr,"KILLZONE_MODEL_VIEW %s reached during free camera\n",
                     kind ? "native-world-model" : "first-person-suppressed");fflush(stderr);
             }
-            return EXCEPTION_CONTINUE_EXECUTION;
+            return 1;
         }
     }
-    if(code==EXCEPTION_BREAKPOINT && kzsf_free_camera_enabled &&
-       record->ExceptionAddress==image+KZSF_FREE_CAMERA_SITE) {
-        CONTEXT *c=info->ContextRecord;
+    if(kzsf_free_camera_enabled && address==(uintptr_t)image+KZSF_FREE_CAMERA_SITE) {
         const float *matrix=kzsf_free_camera_update(c,0);
         __atomic_store_n(&kzsf_free_camera_body_active,kzsf_free_camera_body_test && matrix!=NULL,__ATOMIC_RELEASE);
         if(kzsf_free_camera_store(c,(uintptr_t)image,matrix,kzsf_cheat_read,kzsf_turn_write,NULL))
-            return EXCEPTION_CONTINUE_EXECUTION;
+            return 1;
         kzsf_free_camera.active=0;kzsf_free_input(0);
         __atomic_store_n(&kzsf_free_camera_body_active,0,__ATOMIC_RELEASE);
         if(kzsf_free_camera_store(c,(uintptr_t)image,NULL,kzsf_cheat_read,kzsf_turn_write,NULL))
-            return EXCEPTION_CONTINUE_EXECUTION;
+            return 1;
     }
-    if(code==EXCEPTION_BREAKPOINT && kzsf_camera_controls_enabled) {
+    if(kzsf_camera_controls_enabled) {
         int kind=-1,ok=0;
         float fov=0;
-        if(record->ExceptionAddress==image+KZSF_FOV_SITE) {
+        if(address==(uintptr_t)image+KZSF_FOV_SITE) {
             kind=0;
-            ok=kzsf_camera_fov_store(info->ContextRecord,(uintptr_t)image,
+            ok=kzsf_camera_fov_store(c,(uintptr_t)image,
                 kzsfgpu_fov_percent(),kzsf_turn_write,NULL,&fov);
-        } else if(record->ExceptionAddress==image+KZSF_SHAKE_SITE) {
+        } else if(address==(uintptr_t)image+KZSF_SHAKE_SITE) {
             kind=1;
-            ok=kzsf_camera_shake_result(info->ContextRecord,(uintptr_t)image,
+            ok=kzsf_camera_shake_result(c,(uintptr_t)image,
                 kzsfgpu_camera_shake(),kzsf_cheat_read,kzsf_turn_write,NULL);
         }
         if(kind>=0 && ok) {
             if(__atomic_add_fetch(&kzsf_camera_events[kind],1,__ATOMIC_RELAXED)==1)
                 fprintf(stderr,"KILLZONE_CAMERA %s reached: fov=%d%% shake=%d stored_fov=%.2f\n",
                     kind==0?"FOV":"shake",kzsfgpu_fov_percent(),kzsfgpu_camera_shake(),fov);
-            return EXCEPTION_CONTINUE_EXECUTION;
+            return 1;
         }
     }
-    if(code==EXCEPTION_BREAKPOINT && kzsf_player_turn_enabled) {
-        CONTEXT *c=info->ContextRecord;int ok=0,changed=0,kind=-1;
-        if(record->ExceptionAddress==image+KZSF_RESPONSE_SITE) {
+    if(kzsf_player_turn_enabled) {
+        int ok=0,changed=0,kind=-1;
+        if(address==(uintptr_t)image+KZSF_RESPONSE_SITE) {
             kind=0;ok=kzsf_look_response(c,(uintptr_t)image,kzsfgpu_look_curve(),kzsfgpu_look_deadzone(),
                 kzsf_cheat_read,kzsf_turn_write,NULL,&changed);
-        } else if(record->ExceptionAddress==image+KZSF_RAMP_SITE) {
+        } else if(address==(uintptr_t)image+KZSF_RAMP_SITE) {
             kind=1;ok=kzsf_look_ramp(c,(uintptr_t)image,kzsfgpu_look_ramp(),
                 kzsf_cheat_read,kzsf_turn_write,NULL,&changed);
-        } else if(record->ExceptionAddress==image+KZSF_ASSIST_SITE) {
+        } else if(address==(uintptr_t)image+KZSF_ASSIST_SITE) {
             kind=2;ok=kzsf_look_assist(c,(uintptr_t)image,kzsfgpu_look_assist(),kzsf_cheat_read,NULL,&changed);
         }
         if(kind>=0) {
             if(ok) {
                 if(changed && __atomic_add_fetch(&kzsf_aim_events[kind],1,__ATOMIC_RELAXED)==1)
                     fprintf(stderr,"KILLZONE_AIM_CONTROL active=%s\n",kind==0?"custom-response":kind==1?"ramp-off":"slowdown-tracking-off");
-                return EXCEPTION_CONTINUE_EXECUTION;
+                return 1;
             }
             fprintf(stderr,"Killzone: aiming control memory access failed\n");
         }
     }
-    if(code==EXCEPTION_BREAKPOINT && kzsf_player_turn_enabled &&
-       record->ExceptionAddress==image+KZSF_SPRINT_SITE) {
+    if(kzsf_player_turn_enabled && address==(uintptr_t)image+KZSF_SPRINT_SITE) {
         float before,after;
-        const int sprinting=(unsigned char)info->ContextRecord->Rax!=0;
+        const int sprinting=(unsigned char)c->Rax!=0;
         const int percent=kzsfgpu_sprint_turn_speed();
-        kzsf_sprint_capture(&kzsf_sprint_scope,info->ContextRecord,(uintptr_t)image,
+        kzsf_sprint_capture(&kzsf_sprint_scope,c,(uintptr_t)image,
             kzsf_cheat_read,NULL);
-        if(kzsf_sprint_turn(info->ContextRecord,(uintptr_t)image,percent,
+        if(kzsf_sprint_turn(c,(uintptr_t)image,percent,
             kzsf_cheat_read,kzsf_turn_write,NULL,&before,&after)) {
             if(sprinting && percent!=100) {
                 unsigned event=__atomic_add_fetch(&kzsf_sprint_events,1,__ATOMIC_RELAXED);
@@ -1932,15 +1985,14 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
                     fprintf(stderr,"KILLZONE_SPRINT_TURN event=%u percent=%d heading %.5f -> %.5f\n",
                         event,percent,(double)before,(double)after);
             }
-            return EXCEPTION_CONTINUE_EXECUTION;
+            return 1;
         }
         fprintf(stderr,"Killzone: sprint turn hook memory access failed\n");
     }
-    if(code==EXCEPTION_BREAKPOINT && kzsf_player_turn_enabled &&
-       record->ExceptionAddress==image+KZSF_PLAYER_TURN_SITE) {
+    if(kzsf_player_turn_enabled && address==(uintptr_t)image+KZSF_PLAYER_TURN_SITE) {
         float before[2],after[2];unsigned user;
-        const int sprinting=kzsf_sprint_consume(&kzsf_sprint_scope,info->ContextRecord);
-        if(kzsf_player_turn(info->ContextRecord,(uintptr_t)image,
+        const int sprinting=kzsf_sprint_consume(&kzsf_sprint_scope,c);
+        if(kzsf_player_turn(c,(uintptr_t)image,
             sprinting?100:kzsfgpu_controller_turn_speed(),kzsfgpu_controller_pitch_speed(),
             kzsf_cheat_read,kzsf_turn_write,NULL,before,after,&user)) {
             unsigned event=__atomic_add_fetch(&kzsf_player_turn_events,1,__ATOMIC_RELAXED);
@@ -1949,14 +2001,13 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
                     event,user,(double)before[0],(double)after[0],(double)before[1],(double)after[1],sprinting);
                 fflush(stderr);
             }
-            return EXCEPTION_CONTINUE_EXECUTION;
+            return 1;
         }
         fprintf(stderr,"Killzone: player turn hook memory access failed\n");fflush(stderr);
     }
-    if(code==EXCEPTION_BREAKPOINT && kzsf_prompt_trace_enabled) {
+    if(kzsf_prompt_trace_enabled) {
         for(unsigned i=0;i<KZSF_PROMPT_TRACE_SITES;++i) {
-            if(record->ExceptionAddress!=image+kzsf_prompt_sites[i].site) continue;
-            CONTEXT *c=info->ContextRecord;
+            if(address!=(uintptr_t)image+kzsf_prompt_sites[i].site) continue;
             if(i==3) kzsf_prompt_constructor_smoke();
             if(kzsf_prompt_pc_enabled && i==2 && !__atomic_load_n(&kzsf_prompt_pc_state,__ATOMIC_ACQUIRE)) {
                 int32_t count=0;
@@ -2002,17 +2053,16 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
                 fflush(stderr);
             }
             if(kzsf_prompt_trace_replay(c,(uintptr_t)image,i,kzsf_cheat_read,NULL))
-                return EXCEPTION_CONTINUE_EXECUTION;
+                return 1;
             /* Replay failed only if the original MOV's operand is unreadable;
              * let the normal fault reporting terminate instead of retrying INT3. */
             fprintf(stderr,"Killzone: native prompt diagnostic replay failed\n");
             break;
         }
     }
-    if(code==EXCEPTION_BREAKPOINT && kzsf_prompt_pc_enabled) {
+    if(kzsf_prompt_pc_enabled) {
         for(unsigned i=0;i<sizeof(kzsf_pc_calls)/sizeof(*kzsf_pc_calls);++i) {
-            if(record->ExceptionAddress!=image+kzsf_pc_calls[i]) continue;
-            CONTEXT *c=info->ContextRecord;
+            if(address!=(uintptr_t)image+kzsf_pc_calls[i]) continue;
             if(__atomic_load_n(&kzsf_prompt_pc_state,__ATOMIC_ACQUIRE)==2 && kzsfgpu_pc_prompts_active()) {
                 KzsfPromptPc *art=kzsfgpu_mouse_aim_enabled() ? &kzsf_prompt_pc : &kzsf_prompt_keyboard;
                 int glyph=kzsf_pc_draw_caller(art,c,kzsf_pc_calls[i]+5,
@@ -2024,82 +2074,86 @@ static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
                 }
             }
             if(kzsf_pc_replay_call(c,(uintptr_t)image,i,kzsf_turn_write,NULL))
-                return EXCEPTION_CONTINUE_EXECUTION;
+                return 1;
             fprintf(stderr,"Killzone: native PC prompt CALL replay failed\n");break;
         }
     }
-    if(code==EXCEPTION_BREAKPOINT && kzsf_postfx_dump_enabled &&
-       record->ExceptionAddress==image+KZSF_POSTFX_SITE) {
+    if(kzsf_postfx_dump_enabled && address==(uintptr_t)image+KZSF_POSTFX_SITE) {
         int report=__atomic_fetch_add(&kzsf_postfx_dump_hits,1,__ATOMIC_RELAXED)<3;
-        CONTEXT scratch=*info->ContextRecord;
+        CONTEXT scratch=*c;
         if(kzsf_postfx_dump(&scratch,(uintptr_t)image,kzsf_cheat_read,NULL,report ? stderr : NULL)) {
-            info->ContextRecord->Rdx=scratch.Rdx;
-            info->ContextRecord->Rip=scratch.Rip;
+            c->Rdx=scratch.Rdx;
+            c->Rip=scratch.Rip;
             if(report) fflush(stderr);
-            return EXCEPTION_CONTINUE_EXECUTION;
+            return 1;
         }
         if(report) fprintf(stderr,"Killzone: postfx dump hook at an unexpected site\n");
     }
-    if(code==EXCEPTION_BREAKPOINT && kzsf_turn_speed_enabled &&
-       (record->ExceptionAddress==image+KZSF_TURN_SITE ||
-        record->ExceptionAddress==image+KZSF_PITCH_SITE)) {
-        const int pitch=record->ExceptionAddress==image+KZSF_PITCH_SITE;
+    if(kzsf_turn_speed_enabled &&
+       (address==(uintptr_t)image+KZSF_TURN_SITE || address==(uintptr_t)image+KZSF_PITCH_SITE)) {
+        const int pitch=address==(uintptr_t)image+KZSF_PITCH_SITE;
         float engine_rate;
-        memcpy(&engine_rate,&info->ContextRecord->Xmm0,sizeof(engine_rate));
+        memcpy(&engine_rate,&c->Xmm0,sizeof(engine_rate));
         float applied=0.0f;
         int percent=pitch ? kzsfgpu_controller_pitch_speed() : kzsfgpu_controller_turn_speed();
-        if(kzsf_engine_rate_store(info->ContextRecord,(uintptr_t)image,pitch,percent,
+        if(kzsf_engine_rate_store(c,(uintptr_t)image,pitch,percent,
                                   kzsf_turn_write,NULL,&applied)) {
             if(kzsf_turn_log)
-                kzsf_rate_log(pitch,engine_rate,applied,(unsigned)info->ContextRecord->R14);
+                kzsf_rate_log(pitch,engine_rate,applied,(unsigned)c->R14);
             if(!__atomic_exchange_n(&kzsf_turn_speed_reported,1,__ATOMIC_RELAXED)) {
                 fprintf(stderr,"Killzone: engine %s-rate hook reached for local user %llu\n",
                         pitch ? "pitch" : "heading",
-                        (unsigned long long)info->ContextRecord->R14);
+                        (unsigned long long)c->R14);
                 fflush(stderr);
             }
-            return EXCEPTION_CONTINUE_EXECUTION;
+            return 1;
         }
         fprintf(stderr,"Killzone: engine %s-rate store failed\n",pitch ? "pitch" : "heading");
         fflush(stderr);
     }
-    if(code==EXCEPTION_BREAKPOINT && kzsf_unlimited_sprint &&
-       (record->ExceptionAddress==image+KZSF_STAMINA_SITE_A ||
-        record->ExceptionAddress==image+KZSF_STAMINA_SITE_B)) {
+    if(kzsf_unlimited_sprint &&
+       (address==(uintptr_t)image+KZSF_STAMINA_SITE_A ||
+        address==(uintptr_t)image+KZSF_STAMINA_SITE_B)) {
         int changed=0;
-        if(kzsf_stamina_store(info->ContextRecord,(uintptr_t)image,kzsf_cheat_read,kzsf_turn_write,NULL,&changed)) {
-            info->ContextRecord->Rip=(uintptr_t)record->ExceptionAddress+sizeof(kzsf_stamina_original);
+        if(kzsf_stamina_store(c,(uintptr_t)image,kzsf_cheat_read,kzsf_turn_write,NULL,&changed)) {
+            c->Rip=address+sizeof(kzsf_stamina_original);
             if(changed && !__atomic_exchange_n(&kzsf_sprint_reported,1,__ATOMIC_RELAXED))
                 fprintf(stderr,"Killzone: unlimited sprint reached local player stamina store\n");
-            return EXCEPTION_CONTINUE_EXECUTION;
+            return 1;
         }
     }
-    if(code==EXCEPTION_BREAKPOINT && kzsf_continuous_scan &&
-       record->ExceptionAddress==image+KZSF_CONTINUOUS_SCAN_SITE) {
-        CONTEXT *c=info->ContextRecord;
+    if(kzsf_continuous_scan && address==(uintptr_t)image+KZSF_CONTINUOUS_SCAN_SITE) {
         if(kzsf_continue_scan(c->Rdi,(uintptr_t)image,kzsf_cheat_read,kzsf_turn_write,NULL) &&
            !__atomic_exchange_n(&kzsf_scan_reported,1,__ATOMIC_RELAXED))
             fprintf(stderr,"Killzone: continuous Tactical Echo reached active local-player scan\n");
         c->R14=c->Rdi; /* replay mov r14,rdi, even for idle or non-player abilities */
         c->Rip=(uintptr_t)image+KZSF_CONTINUOUS_SCAN_SITE+3;
-        return EXCEPTION_CONTINUE_EXECUTION;
+        return 1;
     }
-    if(code==EXCEPTION_BREAKPOINT && kzsf_player_protection &&
-       record->ExceptionAddress==image+KZSF_DAMAGE_SITE && handle_kzsf_player_damage(info->ContextRecord))
-        return EXCEPTION_CONTINUE_EXECUTION;
-    if (code==EXCEPTION_BREAKPOINT && kzsf_health_trace_site &&
-            record->ExceptionAddress==kzsf_health_trace_site) {
-        trace_kzsf_health(info->ContextRecord);
-        info->ContextRecord->Rip=(DWORD64)(uintptr_t)kzsf_health_trace_site+1;
-        return EXCEPTION_CONTINUE_EXECUTION;
+    if(kzsf_player_protection && address==(uintptr_t)image+KZSF_DAMAGE_SITE &&
+       handle_kzsf_player_damage(c))
+        return 1;
+    if (kzsf_health_trace_site && address==(uintptr_t)kzsf_health_trace_site) {
+        trace_kzsf_health(c);
+        c->Rip=(DWORD64)(uintptr_t)kzsf_health_trace_site+1;
+        return 1;
     }
-    if (code==EXCEPTION_BREAKPOINT && virtual_tsc_site((uintptr_t)record->ExceptionAddress)) {
+    if (virtual_tsc_site(address)) {
         uint64_t ticks=runtime_read_tsc();
-        info->ContextRecord->Rax=(uint32_t)ticks;
-        info->ContextRecord->Rdx=(uint32_t)(ticks>>32);
-        info->ContextRecord->Rip=(DWORD64)(uintptr_t)record->ExceptionAddress+2;
-        return EXCEPTION_CONTINUE_EXECUTION;
+        c->Rax=(uint32_t)ticks;
+        c->Rdx=(uint32_t)(ticks>>32);
+        c->Rip=(DWORD64)address+2;
+        return 1;
     }
+    return 0;
+}
+#ifdef _WIN32
+static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
+    const EXCEPTION_RECORD *record=info->ExceptionRecord;
+    DWORD code=record->ExceptionCode;
+    if (code==EXCEPTION_BREAKPOINT &&
+        kzsf_handle_breakpoint(info->ContextRecord,(uintptr_t)record->ExceptionAddress))
+        return EXCEPTION_CONTINUE_EXECUTION;
     if (code==EXCEPTION_BREAKPOINT && isa_table) {
         /* An int3 ISA site: emulated here; any other breakpoint goes on to the report below. */
         IsaRegs regs;
@@ -2265,6 +2319,19 @@ static DWORD WINAPI stall_watchdog(LPVOID argument) {
 /* Guest code reads its TCB with `mov rax, gs:[0]` (link_*.py rewrote fs:[0]); on Windows
  * the displacement becomes the TEB TLS slot that holds the guest TCB (runtime_thread.c). */
 uint32_t runtime_thread_tcb_offset(void);
+static uint64_t patch_tcb_loads(const Segment *segments, uint64_t count) {
+    static const unsigned char load[]={0x65,0x48,0x8b,0x04,0x25,0,0,0,0};
+    uint32_t displacement=runtime_thread_tcb_offset();
+    uint64_t patched=0;
+    for (uint64_t s=0;s<count;++s) {
+        if (!(segments[s].flags&1) || segments[s].size<sizeof(load)) continue;
+        unsigned char *at=image+segments[s].address, *end=at+segments[s].size-sizeof(load);
+        for (; at<=end; ++at)
+            if (at[0]==0x65 && !memcmp(at,load,sizeof(load))) { memcpy(at+5,&displacement,4); ++patched; at+=sizeof(load)-1; }
+    }
+    return patched;
+}
+#endif
 /* The guest converts its inline rdtsc to seconds with a constant baked for the retail PS4 TSC
  * (~1.594 GHz). The guest runs natively, so rdtsc is this host's TSC (typically 3-5 GHz) and any
  * time-derived gameplay runs too fast. Rewrite that constant to 1/host-TSC. Only the known value
@@ -2347,24 +2414,20 @@ static uint64_t patch_guest_clock(unsigned char *img, uint64_t size, Segment *se
            (unsigned long long)hz,(unsigned long long)patched);
     return patched;
 }
-static uint64_t patch_tcb_loads(const Segment *segments, uint64_t count) {
-    static const unsigned char load[]={0x65,0x48,0x8b,0x04,0x25,0,0,0,0};
-    uint32_t displacement=runtime_thread_tcb_offset();
-    uint64_t patched=0;
-    for (uint64_t s=0;s<count;++s) {
-        if (!(segments[s].flags&1) || segments[s].size<sizeof(load)) continue;
-        unsigned char *at=image+segments[s].address, *end=at+segments[s].size-sizeof(load);
-        for (; at<=end; ++at)
-            if (at[0]==0x65 && !memcmp(at,load,sizeof(load))) { memcpy(at+5,&displacement,4); ++patched; at+=sizeof(load)-1; }
-    }
-    return patched;
-}
-#endif
 #ifndef _WIN32
 /* ucontext gregs of IsaRegs.gpr (x86 numbering). */
 static const int isa_gregs[16]={REG_RAX,REG_RCX,REG_RDX,REG_RBX,REG_RSP,REG_RBP,REG_RSI,REG_RDI,
                                 REG_R8,REG_R9,REG_R10,REG_R11,REG_R12,REG_R13,REG_R14,REG_R15};
 static void fault(int sig, siginfo_t *info, void *context) {
+    if (sig == SIGTRAP) {
+        ucontext_t *uc = (ucontext_t *)context;
+        CONTEXT ctx;
+        kzsf_ucontext_to_context(uc, &ctx, 1);
+        if (kzsf_handle_breakpoint(&ctx, (uintptr_t)ctx.Rip)) {
+            kzsf_context_to_ucontext(&ctx, uc);
+            return;
+        }
+    }
     if (sig == SIGTRAP && isa_table) {
         /* An int3 ISA site (RIP is past the CC byte); any other trap ends in the report below. */
         greg_t *g = ((ucontext_t *)context)->uc_mcontext.gregs;
@@ -2634,7 +2697,6 @@ static int install_jump(uint64_t at, unsigned length, unsigned char *stub) {
  * the stubs read the menu's floats directly, so changes apply on the next hit or pickup. */
 static void install_kzsf_cheats(Segment *segments, uint64_t count, uint64_t size) {
     const char *health=getenv("KZSF_UNLIMITED_HEALTH"), *ammo=getenv("KZSF_INFINITE_AMMO");
-#ifdef _WIN32
     const char *sprint=getenv("KZSF_UNLIMITED_SPRINT"), *scan=getenv("KZSF_CONTINUOUS_SCAN");
     if(sprint && sprint[0]=='1') {
         const size_t sites[]={KZSF_STAMINA_SITE_A,KZSF_STAMINA_SITE_B};
@@ -2654,9 +2716,7 @@ static void install_kzsf_cheats(Segment *segments, uint64_t count, uint64_t size
         image[KZSF_CONTINUOUS_SCAN_SITE]=0xcc;
         printf("Killzone: continuous Tactical Echo enabled; activate scan once after loading (experimental)\n");
     }
-#endif
     if (health && health[0]=='1') {
-#ifdef _WIN32
         const char *capture=getenv("KZSF_HEALTH_TRACE");
         if(!capture || capture[0]!='1') {
             if(!mapped(segments,count,KZSF_DAMAGE_SITE,sizeof(kzsf_damage_original)) ||
@@ -2666,24 +2726,19 @@ static void install_kzsf_cheats(Segment *segments, uint64_t count, uint64_t size
             image[KZSF_DAMAGE_SITE]=0xcc;
             printf("Killzone: player invulnerability enabled (engine IsPlayer, damage-handler v2)\n");
         } else {
-#endif
         if (!mapped(segments,count,KZSF_HEALTH_SITE,sizeof(kzsf_health_original)) ||
             !kzsf_patch_match(image,size,KZSF_HEALTH_SITE,kzsf_health_original,sizeof(kzsf_health_original)))
             fail("Killzone health patch signature mismatch; refusing to patch this build");
         unsigned char *stub=allocate(page_size);
         size_t prefix=0;
-#ifdef _WIN32
         const char *trace=getenv("KZSF_HEALTH_TRACE");
         if(trace && trace[0]=='1') { prefix=1; stub[0]=0xcc; kzsf_health_trace_site=stub; }
-#endif
         if (!kzsf_health_stub(stub+prefix,page_size-prefix,(uintptr_t)(image+KZSF_HEALTH_SITE+8)))
             fail("Killzone health hook outside jump range");
         protect(stub,page_size,5);
         if (!install_jump(KZSF_HEALTH_SITE,8,stub)) fail("Killzone health hook outside jump range");
         printf("Killzone: unlimited player health enabled (validated 01.81 hook)\n");
-#ifdef _WIN32
         }
-#endif
     }
     if (ammo && ammo[0]=='1') {
         if (!mapped(segments,count,KZSF_RESERVE_SITE,sizeof(kzsf_reserve_original)) ||
@@ -3072,7 +3127,6 @@ int main(int argc, char **argv) {
     /* The stubs follow the image in the same low mapping (rel32 jmps reach them). */
     size_t stub_area = isa_table ? round_page(isa_stub_area_size(isa_table)) : 0;
     size_t camera_bridge_area=0;
-#ifdef _WIN32
     int camera_bridge_requested=getenv("KZSF_CAMERA_CALL_BRIDGE") &&
         !strcmp(getenv("KZSF_CAMERA_CALL_BRIDGE"),"1");
     int third_person_requested=getenv("KZSF_THIRD_PERSON_TEST") && !strcmp(getenv("KZSF_THIRD_PERSON_TEST"),"1");
@@ -3082,7 +3136,6 @@ int main(int argc, char **argv) {
             fail("Camera call bridge requires the isolated camera observer");
         camera_bridge_area=page_size;
     }
-#endif
     image = allocate(round_page(size) + stub_area + camera_bridge_area);
     unsigned char *stubs = image + round_page(size);
     if (fread(image, 1, size, f) != size || fgetc(f) != EOF) fail("incorrect memory image size");
@@ -3209,7 +3262,6 @@ int main(int argc, char **argv) {
             fail("Killzone bloom signature mismatch; refusing to patch");
         printf("Killzone bloom: engine mask %08x -> %08x; native off path selected\n",before,after);
     }
-#ifdef _WIN32
     const int pc_prompt_test=(getenv("KZSF_NATIVE_PROMPTS") && !strcmp(getenv("KZSF_NATIVE_PROMPTS"),"1")) ||
         (getenv("KZSF_PROMPT_PC_TEST") && !strcmp(getenv("KZSF_PROMPT_PC_TEST"),"1"));
     if(gpu_enabled && (pc_prompt_test ||
@@ -3240,8 +3292,6 @@ int main(int argc, char **argv) {
         kzsf_postfx_dump_enabled=1;
         printf("Killzone: post-process diagnostic dump installed (KZSF_POSTFX_DUMP)\n");
     }
-#endif
-#ifdef _WIN32
     if(gpu_enabled && getenv("KZSF_CAMERA_OBSERVER") && !strcmp(getenv("KZSF_CAMERA_OBSERVER"),"1")) {
         if(getenv("KZSF_FREE_CAMERA_TEST") && !strcmp(getenv("KZSF_FREE_CAMERA_TEST"),"1"))
             fail("Killzone camera observer and free camera must run separately");
@@ -3422,9 +3472,10 @@ int main(int argc, char **argv) {
         printf("Killzone: experimental engine look-rate hook enabled (01.81); heading+pitch%s\n",
                kzsf_turn_log ? " with rate logging" : "");
     }
+#ifdef _WIN32
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
-      patch_guest_clock(image, size, segments, ns);
 #endif
+    patch_guest_clock(image, size, segments, ns);
     if (isa_table) {
         IsaReport r = isa_rewrite_apply(isa_table, image, stubs, isa_sets);
         if (r.unsupported_needed) {

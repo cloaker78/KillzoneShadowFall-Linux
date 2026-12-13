@@ -1,7 +1,11 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #ifndef KZSF_CHEATS_WIN_H
 #define KZSF_CHEATS_WIN_H
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "kzsf_linux_ctx.h"
+#endif
 #include "kzsf_cheats.h"
 /* 2 = player event skipped, 1 = original PUSH RBP replayed, 0 = unreadable
  * player return address. All other guest register/flag/SIMD state is unchanged. */

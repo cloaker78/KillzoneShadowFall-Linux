@@ -1,6 +1,9 @@
 /* Resolve the prelinked modules' dynamic exports using PS4's salted SHA-1 NID.
  * These tables describe the same image as the relocation data; no sidecar or
  * fixed guest base is involved. The loader retains them for process lifetime. */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "runtime.h"
 #include <string.h>
 #include <libavutil/sha.h>

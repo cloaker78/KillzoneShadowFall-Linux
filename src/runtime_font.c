@@ -4,6 +4,9 @@
  * logs each call and reports success so initialization can proceed. Glyph
  * rasterization is not implemented yet: text will be blank until the metrics and
  * glyph entry points produce real data. */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "runtime.h"
 #include <stdio.h>
 #include <string.h>

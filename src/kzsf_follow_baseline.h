@@ -288,7 +288,8 @@ static inline int kzsf_follow_baseline_read(uintptr_t view,uintptr_t render,uint
        a.zoom.mode_interface!=b.zoom.mode_interface || a.zoom.zoom_interface!=b.zoom.zoom_interface ||
        a.zoom.mode_index!=b.zoom.mode_index || a.zoom.mode_count!=b.zoom.mode_count ||
        a.zoom.zoom_index!=b.zoom.zoom_index || a.zoom.zoom_count!=b.zoom.zoom_count) {
-        if(why)*why="changed-during-sample";return 0;
+        if(why)*why="changed-during-sample";
+        return 0;
     }
     *out=a;return 1;
 }

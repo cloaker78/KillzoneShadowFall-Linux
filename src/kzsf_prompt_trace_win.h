@@ -6,7 +6,11 @@
  */
 #ifndef KZSF_PROMPT_TRACE_WIN_H
 #define KZSF_PROMPT_TRACE_WIN_H
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "kzsf_linux_ctx.h"
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>

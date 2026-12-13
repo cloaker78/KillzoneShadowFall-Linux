@@ -159,8 +159,10 @@ static inline int kzsf_character_engineer_compatible(uintptr_t original,uintptr_
     unsigned char seen[98]={0};
     for(int32_t i=0;i<audit.count;i++)if(audit.joints[i].source>=0) {
         int32_t source=audit.joints[i].source;
-        if(seen[source])return 0;seen[source]=1;
+        if(seen[source])return 0;
+        seen[source]=1;
     }
-    if(why)*why="engineer-native-map-experimental";return 1;
+    if(why)*why="engineer-native-map-experimental";
+    return 1;
 }
 #endif

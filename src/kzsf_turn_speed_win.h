@@ -13,7 +13,11 @@
  * that mapping, multiplying the stored value survives unchanged. */
 #ifndef KZSF_TURN_SPEED_WIN_H
 #define KZSF_TURN_SPEED_WIN_H
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "kzsf_linux_ctx.h"
+#endif
 #include <stdint.h>
 #include <string.h>
 #include <math.h>

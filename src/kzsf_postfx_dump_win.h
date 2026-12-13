@@ -33,7 +33,11 @@
  * and it never writes to the guest. */
 #ifndef KZSF_POSTFX_DUMP_WIN_H
 #define KZSF_POSTFX_DUMP_WIN_H
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "kzsf_linux_ctx.h"
+#endif
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>

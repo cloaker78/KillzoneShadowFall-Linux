@@ -1,6 +1,9 @@
 /* MP3 for libSceAjm (runtime_ajm.c): frame header parsing with the gapless metadata the
  * SDK reads (LAME/Xing, VBRI, FGH), and frame decoding by FFmpeg. Header tables and the
  * metadata layouts follow shadPS4's ajm_mp3.cpp (GPL-2.0-or-later). */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "runtime.h"
 #include <stdlib.h>
 #include <string.h>

@@ -24,10 +24,15 @@ KillzonePromptDevice prompt_controller;
 KillzoneMouseInput mouse_input;
 KillzoneFreeLook free_camera_look;
 std::atomic<bool> free_camera_input{false};
+std::atomic<bool> window_focused{true};
 uint64_t MouseNow() {
     return std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+}
+
+extern "C" int kzsfgpu_window_focused(void) {
+    return window_focused.load() ? 1 : 0;
 }
 
 extern "C" int kzsfgpu_pc_prompts_active(void) {
@@ -225,6 +230,7 @@ void WindowSDL::UpdateTextTitle() {
 }
 
 bool WindowSDL::PollEvents() {
+    window_focused.store((SDL_GetWindowFlags(window)&SDL_WINDOW_INPUT_FOCUS)!=0);
     prompt_gamepad_connected.store(SDL_HasGamepad());
     const auto& mouse_settings=KzsfSettings::Get();
     const bool mouse_requested=mouse_settings.mouse_aim.load() || free_camera_input.load();

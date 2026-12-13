@@ -36,6 +36,8 @@ int kzsfgpu_choice_begin(const char *title, const char *const *items, const char
 int kzsfgpu_choice_poll(void);
 /* 1 while the in-game settings menu is open: the game's pad input is held neutral. */
 int kzsfgpu_overlay_captures_input(void);
+/* 1 while the SDL game window has input focus. */
+int kzsfgpu_window_focused(void);
 /* Models:0 default,1 Engineer,2 Commando,3 Security Trooper,4 Sniper,
  * 5 Special Forces,6 Infantry Trooper. Status:0 ready,1 needs gameplay,
  * 2 pending,3 unavailable,4 refused. Engine consumes requests on its own thread. */

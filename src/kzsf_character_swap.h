@@ -88,11 +88,14 @@ static inline int kzsf_character_swap_compatible_ex(uintptr_t old_part,uintptr_t
             if(why)*why="binding-mismatch";
             KzsfCharacterBindingCheck detail;
             if(!kzsf_character_binding_compare(ref->bindings,leaf->bindings,base,read,opaque,&detail)) {
-                if(why)*why=detail.reason;if(check)*check=detail;return 0;
+                if(why)*why=detail.reason;
+                if(check)*check=detail;
+                return 0;
             }
         }
     }
-    if(why)*why="matching-bindings";return 1;
+    if(why)*why="matching-bindings";
+    return 1;
 }
 static inline int kzsf_character_swap_compatible(uintptr_t old_part,uintptr_t new_part,uintptr_t base,
         KzsfZoomRead read,void *opaque,KzsfCharacterType type,const char **why) {
@@ -126,7 +129,8 @@ static inline int kzsf_character_change_part_one(uintptr_t owner,uintptr_t old_p
     if(!kzsf_zoom_read(read,opaque,owner,0x200,&model,8) ||
        !kzsf_zoom_read(read,opaque,model,0x60,&array,8) ||
        !kzsf_zoom_read(read,opaque,array,(size_t)slot*0xf0+0xc8,&after,8) || after!=new_part)return 0;
-    if(why)*why="native-change-confirmed";return 1;
+    if(why)*why="native-change-confirmed";
+    return 1;
 }
 static inline int kzsf_character_change_part(uintptr_t owner,uintptr_t old_part,uintptr_t new_part,
         uintptr_t base,KzsfZoomRead read,void *opaque,KzsfCharacterChangePart change,const char **why) {
@@ -155,6 +159,7 @@ static inline int kzsf_character_change_body_parts(uintptr_t owner,uintptr_t old
         if(!kzsf_character_change_part_one(owner,old_part,new_part,base,read,opaque,change,why,0))return 0;
         changed++;
     }
-    if(why)*why="body-change-limit";return 0;
+    if(why)*why="body-change-limit";
+    return 0;
 }
 #endif

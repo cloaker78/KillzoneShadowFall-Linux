@@ -4,6 +4,19 @@
 #include "kzsf_custom_model_geometry.h"
 #include "kzsf_custom_bounds.h"
 #include "kzsf_custom_material_maps.h"
+#ifndef _WIN32
+#include <unistd.h>
+#include <SDL3/SDL.h>
+#include "kzsf_linux_ctx.h"
+#endif
+
+static inline int kzsf_custom_file_exists(const char *path) {
+#ifdef _WIN32
+    return GetFileAttributesA(path)!=INVALID_FILE_ATTRIBUTES;
+#else
+    return access(path,F_OK)==0;
+#endif
+}
 
 typedef struct {
     unsigned char *vertices[KZSF_CUSTOM_MODEL_LIMIT],*indices[KZSF_CUSTOM_MODEL_LIMIT],*textures[KZSF_CUSTOM_MODEL_LIMIT];
@@ -115,7 +128,8 @@ static uintptr_t kzsf_custom_model_load(const char *folder,uintptr_t owner,KzsfC
     }
     float minimum[3]={INFINITY,INFINITY,INFINITY},maximum[3]={-INFINITY,-INFINITY,-INFINITY};
     for(uint32_t i=0;i<manifest.sections;i++)for(unsigned axis=0;axis<3;axis++) {
-        if(lo[i][axis]<minimum[axis])minimum[axis]=lo[i][axis];if(hi[i][axis]>maximum[axis])maximum[axis]=hi[i][axis];
+        if(lo[i][axis]<minimum[axis])minimum[axis]=lo[i][axis];
+        if(hi[i][axis]>maximum[axis])maximum[axis]=hi[i][axis];
     }
     why="texture-input";
     for(uint32_t i=0;i<manifest.textures;i++) {
@@ -139,7 +153,7 @@ static uintptr_t kzsf_custom_model_load(const char *folder,uintptr_t owner,KzsfC
         snprintf(map_name,sizeof(map_name),"neutral-%u.rgba",map);
         int map_length=snprintf(map_path,sizeof(map_path),"%s/%s",folder,map_name);
         if(map_length<0 || (size_t)map_length>=sizeof(map_path)){why="neutral-map-path";goto cleanup;}
-        if(GetFileAttributesA(map_path)!=INVALID_FILE_ATTRIBUTES) {
+        if(kzsf_custom_file_exists(map_path)) {
             unsigned char *override=kzsf_custom_model_file(folder,map_name,sizeof(neutral),0,0);
             KzsfCustomTextureLayout neutral_layout;
             if(!override || !kzsf_custom_texture_layout(override,sizeof(neutral),&neutral_layout) ||
@@ -168,7 +182,8 @@ static uintptr_t kzsf_custom_model_load(const char *folder,uintptr_t owner,KzsfC
         uintptr_t v=kzsf_custom_vertex_create(input.vertices[i],s->vertex_bytes,va,NULL);
         uintptr_t ix=v ? kzsf_custom_index_create(input.indices[i],s->index_bytes,s->vertices,ia) : 0;
         if(ix)sections[i].primitive=kzsf_custom_primitive_create(v,ix,s->indices,lo[i],hi[i],primitive_api);
-        if(ix)release(ix);if(v)release(v);
+        if(ix)release(ix);
+        if(v)release(v);
         if(!sections[i].primitive)goto cleanup;
         sections[i].vertices=s->vertices;
     }
@@ -195,11 +210,14 @@ static uintptr_t kzsf_custom_model_load(const char *folder,uintptr_t owner,KzsfC
     }
 cleanup:
     for(unsigned i=0;i<16;i++) {
-        if(sections[i].primitive)release(sections[i].primitive);if(sections[i].effect)release(sections[i].effect);
-        if(textures[i])release(textures[i]);free(input.vertices[i]);free(input.indices[i]);free(input.textures[i]);
+        if(sections[i].primitive)release(sections[i].primitive);
+        if(sections[i].effect)release(sections[i].effect);
+        if(textures[i])release(textures[i]);
+        free(input.vertices[i]);free(input.indices[i]);free(input.textures[i]);
     }
     for(unsigned i=0;i<4;i++)if(neutral_maps[i])release(neutral_maps[i]);
-    if(custom_bounds)release(custom_bounds);kzsf_material_snapshot_free(source);
+    if(custom_bounds)release(custom_bounds);
+    kzsf_material_snapshot_free(source);
     fprintf(stderr,"KILLZONE_CUSTOM_MODEL_PROBE status=%s reason=%s sections=%u textures=%u attached=0\n",
         part ? "assembled" : "failed",part ? "complete" : why,manifest.sections,manifest.textures);fflush(stderr);
     return part;
@@ -227,7 +245,7 @@ static const char *kzsf_cj_folder(void) {
 }
 static int kzsf_cj_available(void) {
     char path[4096];int n=snprintf(path,sizeof(path),"%s/model.kzmd",kzsf_cj_folder());
-    return n>0 && (size_t)n<sizeof(path) && GetFileAttributesA(path)!=INVALID_FILE_ATTRIBUTES;
+    return n>0 && (size_t)n<sizeof(path) && kzsf_custom_file_exists(path);
 }
 /* Drop only our owning references, after the native level teardown has removed
  * actors. This never calls a method on an old actor or model. */
@@ -255,8 +273,15 @@ static void kzsf_custom_model_tick(uintptr_t owner,uintptr_t base,KzsfZoomRead r
         release(kzsf_cj_part);release(kzsf_cj_original);kzsf_cj_part=kzsf_cj_original=kzsf_cj_owner=kzsf_cj_model=0;
         fputs("KILLZONE_CUSTOM_MODEL_PREVIEW status=owner-changed state_refs=released\n",stderr);fflush(stderr);
     }
+#ifdef _WIN32
     DWORD foreground=0;GetWindowThreadProcessId(GetForegroundWindow(),&foreground);
     int key=foreground==GetCurrentProcessId() && !kzsfgpu_overlay_captures_input() && (GetAsyncKeyState(VK_F11)&0x8000)!=0;
+#else
+    int num_keys=0;
+    const bool *sdl_keys=SDL_WasInit(SDL_INIT_VIDEO) ? SDL_GetKeyboardState(&num_keys) : NULL;
+    int f11=sdl_keys && SDL_SCANCODE_F11<num_keys && sdl_keys[SDL_SCANCODE_F11];
+    int key=kzsfgpu_window_focused() && !kzsfgpu_overlay_captures_input() && f11;
+#endif
     int pressed=managed ? request==1 : key && !key_down;key_down=key;
     KzsfCustomProbeContext context={base,read,opaque};const char *why=NULL;
     if(kzsf_cj_part && ((managed ? request==0 : pressed) || GetTickCount64()>=kzsf_cj_expires)) {
@@ -287,7 +312,7 @@ static void kzsf_custom_model_tick(uintptr_t owner,uintptr_t base,KzsfZoomRead r
     }
     if(!pressed)return;
     char marker[4096];int length=snprintf(marker,sizeof(marker),"%s/preview.enable",folder);
-    if(!managed && (length<0 || (size_t)length>=sizeof(marker) || GetFileAttributesA(marker)==INVALID_FILE_ATTRIBUTES)) {
+    if(!managed && (length<0 || (size_t)length>=sizeof(marker) || !kzsf_custom_file_exists(marker))) {
         fputs("KILLZONE_CUSTOM_MODEL_PREVIEW status=blocked reason=review-marker\n",stderr);fflush(stderr);return;
     }
     uintptr_t old=0,part=kzsf_custom_model_load(folder,owner,&context,type,&old,managed);

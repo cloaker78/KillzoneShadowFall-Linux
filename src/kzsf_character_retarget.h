@@ -56,6 +56,7 @@ cleanup:
     if(map.channels.data && map.channels.data!=map.joints.data)api.release(map.channels.data);
     if(map.joints.data)api.release(map.joints.data);
     if(!okay)return 0;
-    if(why)*why="native-map-sampled";*out=result;return 1;
+    if(why)*why="native-map-sampled";
+    *out=result;return 1;
 }
 #endif

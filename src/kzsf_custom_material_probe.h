@@ -70,7 +70,8 @@ static KzsfMaterialTemplate *kzsf_custom_material_weighted_snapshot(const KzsfCh
             uintptr_t effect=0;if(!kzsf_zoom_read(read,opaque,array,(size_t)j*8,&effect,8))return NULL;
             unsigned k=0;for(;k<seen_count;k++)if(seen[k]==effect)break;
             if(k<seen_count)continue;
-            if(seen_count==256)return NULL;seen[seen_count++]=effect;
+            if(seen_count==256)return NULL;
+            seen[seen_count++]=effect;
             KzsfMaterialTemplate *source=kzsf_material_snapshot(effect,base,read,opaque,type);
             if(!source)continue;
             uint32_t mask=0;

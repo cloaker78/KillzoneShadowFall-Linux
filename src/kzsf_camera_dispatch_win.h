@@ -1,6 +1,10 @@
 #ifndef KZSF_CAMERA_DISPATCH_WIN_H
 #define KZSF_CAMERA_DISPATCH_WIN_H
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "kzsf_linux_ctx.h"
+#endif
 typedef void (*KzsfCameraTask)(void *);
 /* The camera's mandatory per-frame update must not depend on a best-effort
  * observer snapshot lock. This is called outside VEH. Observer VEH handlers

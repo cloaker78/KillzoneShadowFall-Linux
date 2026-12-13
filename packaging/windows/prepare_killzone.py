@@ -43,7 +43,8 @@ def main():
     temporary = preferences.with_suffix('.tmp')
     temporary.write_text(json.dumps(values, indent=2) + '\n', encoding='utf-8')
     temporary.replace(preferences)
-    print('Ready. Open Killzone Launcher.exe to play.')
+    print('Ready. Open Killzone Launcher.exe to play.' if sys.platform == 'win32'
+          else 'Ready. Run ./Launch-Killzone.sh to play.')
 
 
 if __name__ == '__main__':

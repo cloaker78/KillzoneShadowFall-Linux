@@ -1,6 +1,9 @@
 /* libSceVideodec: H.264 access units decoded by FFmpeg into the game's NV12 frame buffers.
  * Structures, sizes and the resource estimate follow shadPS4's videodec (GPL-2.0-or-later);
  * pictures larger than the game's frame buffer are an error code instead of an overflow. */
+#ifndef _WIN32
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "runtime.h"
 #include <stdio.h>
 #include <stdlib.h>

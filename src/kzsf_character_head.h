@@ -30,7 +30,8 @@ static inline int kzsf_character_head_part_compatible(KzsfCharacterHead *h,uintp
         }
         if(valid){h->target_pose=mode;if(why)*why="head-supported-rig";return 1;}
     }
-    if(why)*why="head-rig-needs-adapter";return 0;
+    if(why)*why="head-rig-needs-adapter";
+    return 0;
 }
 static inline int kzsf_character_head_read(uintptr_t soldier,uintptr_t original,uintptr_t body,uintptr_t base,
         KzsfZoomRead read,void *opaque,KzsfCharacterType type,KzsfCharacterHead *out,const char **why) {
@@ -61,7 +62,8 @@ static inline int kzsf_character_head_from_model(uintptr_t soldier,uintptr_t ori
            type(model,base,read,opaque)!=base+0x3c3cfd0)continue;
         if(!kzsf_zoom_read(read,opaque,model,0x58,&count,4) || count<0 || count>128 ||
            !kzsf_zoom_read(read,opaque,model,0x60,&array,8) || (count && !array)) {
-            if(why)*why="head-model-part-array";return 0;
+            if(why)*why="head-model-part-array";
+            return 0;
         }
         for(int32_t i=0;i<count;i++) {
             KzsfCharacterHead candidate={.reference=model};
@@ -74,7 +76,8 @@ static inline int kzsf_character_head_from_model(uintptr_t soldier,uintptr_t ori
         }
     }
     if(matches==1){*out=selected;if(why)*why="head-model-part-supported";return 1;}
-    if(why)*why="head-model-no-compatible-extra-part";return 0;
+    if(why)*why="head-model-no-compatible-extra-part";
+    return 0;
 }
 /* This function follows the game's native EnableParts path (703260). Caller
  * has established local ownership and engine allocator context. */

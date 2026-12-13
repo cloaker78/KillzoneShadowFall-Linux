@@ -5,7 +5,11 @@
 #ifndef KZSF_CAMPAIGN_CHEATS_WIN_H
 #define KZSF_CAMPAIGN_CHEATS_WIN_H
 #include "kzsf_cheats.h"
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include "kzsf_linux_ctx.h"
+#endif
 #include <math.h>
 enum { KZSF_STAMINA_SITE_A=0xb394e0, KZSF_STAMINA_SITE_B=0xb3963a,
        KZSF_CONTINUOUS_SCAN_SITE=0xc1a860 };

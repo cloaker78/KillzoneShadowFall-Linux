@@ -25,7 +25,8 @@ static inline uintptr_t kzsf_custom_bounds_create(const float lo[3],const float 
             float p=m[12+axis];
             for(unsigned j=0;j<3;j++)p+=m[j*4+axis]*((corner&(1u<<j)) ? hi[j] : lo[j]);
             if(!isfinite(p))return 0;
-            if(p<b->minimum[axis])b->minimum[axis]=p;if(p>b->maximum[axis])b->maximum[axis]=p;
+            if(p<b->minimum[axis])b->minimum[axis]=p;
+            if(p>b->maximum[axis])b->maximum[axis]=p;
         }
     }
     uintptr_t address=api.allocate(sizeof(KzsfCustomBoneBounds),8);if(!address)return 0;

@@ -3,6 +3,10 @@
 #include "kzsf_custom_texture.h"
 #include <stdio.h>
 #include <stdlib.h>
+#ifndef _WIN32
+#include <unistd.h>
+#include <sys/uio.h>
+#endif
 uint64_t runtime_memory_clamp(uintptr_t,uint64_t);
 static int kzsf_custom_texture_inspect(uintptr_t texture,uintptr_t pixels,const KzsfCustomTextureLayout *layout,void *opaque) {
     KzsfCustomProbeContext *c=opaque;unsigned char object[0xc0];uint32_t dims[2],pitch;uint64_t srd[4],address;
@@ -19,8 +23,15 @@ static int kzsf_custom_owned_texture_copy(uintptr_t image,const unsigned char *d
        !kzsf_zoom_read(context->read,context->opaque,image,8,&flags,4) || ((flags>>23)&3)!=2 ||
        !kzsf_custom_texture_inspect(image,pixels,layout,context) ||
        runtime_memory_clamp(pixels,layout->bytes)!=layout->bytes)return 0;
+#ifdef _WIN32
     SIZE_T written=0;
     return WriteProcessMemory(GetCurrentProcess(),(void *)pixels,data,layout->bytes,&written) && written==layout->bytes;
+#else
+    if(!layout->bytes) return 1;
+    struct iovec local={(void *)(uintptr_t)data,layout->bytes};
+    struct iovec remote={(void *)pixels,layout->bytes};
+    return process_vm_writev(getpid(),&local,1,&remote,1,0)==(ssize_t)layout->bytes;
+#endif
 }
 static void kzsf_custom_owned_texture_probe(const unsigned char *data,size_t length,KzsfCustomProbeContext *context,
         uintptr_t owner,KzsfCharacterType type) {

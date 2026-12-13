@@ -9,6 +9,8 @@
 static int capture;
 static int look_gain=100, aim_gain=100;
 int kzsfgpu_controller_aim_gain(int aiming) { return aiming ? aim_gain : look_gain; }
+int kzsfgpu_controller_drift_deadzone(void) { return 0; }
+int kzsfgpu_mouse_state(int16_t *x, int16_t *y, uint32_t *buttons) { (void)x; (void)y; (void)buttons; return 0; }
 int kzsfgpu_overlay_captures_input(void) { return capture; }
 uintptr_t runtime_lookup(const RuntimeExport *table, size_t count, const char *name) {
     (void)table; (void)count; (void)name;

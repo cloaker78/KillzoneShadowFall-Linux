@@ -94,7 +94,8 @@ static inline int kzsf_character_bundle_request(int model,uintptr_t base,KzsfZoo
            !kzsf_zoom_read(read,opaque,lease->entry,0x30,&loaded,1) || loaded>1 ||
            !kzsf_zoom_read(read,opaque,lease->entry,0,&references,4) || references<0 ||
            !kzsf_zoom_read(read,opaque,lease->entry,4,&resident,4) || resident<=0) {
-            if(why)*why="bundle-lease-lost";return -1;
+            if(why)*why="bundle-lease-lost";
+            return -1;
         }
         if(why)*why=loaded ? "bundle-resident" : "bundle-awaiting-initialization";
         return loaded && references>0 ? 1 : 0;

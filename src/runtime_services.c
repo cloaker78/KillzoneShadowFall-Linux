@@ -178,7 +178,8 @@ static ABI int32_t net_socket_close(int id) {
 }
 static ABI int32_t net_socket_configure(int id) {
     pthread_mutex_lock(&lock);int valid=net_find(id)!=NULL;pthread_mutex_unlock(&lock);
-    if(valid)return 0;net_errno=9;return NET_EBADF;
+    if(valid)return 0;
+    net_errno=9;return NET_EBADF;
 }
 static ABI int32_t net_bind(int id,const unsigned char *address,uint32_t size) {
     if(!address || size<16 || address[1]!=2){net_errno=22;return NET_EINVAL;}
